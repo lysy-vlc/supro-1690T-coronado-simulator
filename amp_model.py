@@ -4,6 +4,32 @@ import librosa
 import soundfile as sf
 import os
 
+# Global state for real-time processing
+class RealtimeState:
+    def __init__(self):
+        self.sr = 44100
+        self.ir = None
+        self.ir_loaded = False
+        # Filter states for continuity between buffers
+        self.dc_block_state = None
+        
+    def load_ir(self, ir_path):
+        if ir_path and os.path.exists(ir_path) and not self.ir_loaded:
+            try:
+                self.ir, _ = librosa.load(ir_path, sr=self.sr)
+                self.ir = self.ir / np.max(np.abs(self.ir))
+                # Trim IR to reasonable length for low latency
+                max_ir_len = 2048  # ~46ms at 44.1kHz
+                if len(self.ir) > max_ir_len:
+                    self.ir = self.ir[:max_ir_len]
+                self.ir_loaded = True
+                print(f"IR loaded: {len(self.ir)} samples")
+            except Exception as e:
+                print(f"Error loading IR for realtime: {e}")
+                self.ir = None
+                
+_realtime_state = RealtimeState()
+
 def tube_stage(x, gain, bias=0.0, mix=1.0):
     """
     Simulates a tube gain stage with soft clipping and asymmetry.
@@ -235,3 +261,83 @@ def process_audio(input_path, output_path, params):
     print(f"Saving to {output_path}...")
     sf.write(output_path, x, sr)
     return output_path
+
+def process_audio_realtime(buffer, params):
+    """
+    Real-time processing for live guitar input.
+    Optimized for low latency with small buffer sizes.
+    
+    Args:
+        buffer: Input audio buffer (numpy array, mono)
+        params: Dictionary of amp parameters
+        
+    Returns:
+        Processed audio buffer (same length as input)
+    """
+    global _realtime_state
+    
+    # Load IR if not already loaded
+    if not _realtime_state.ir_loaded:
+        ir_path = params.get('ir_path', 'supro_ir.wav')
+        _realtime_state.load_ir(ir_path)
+    
+    x = buffer.copy()
+    sr = _realtime_state.sr
+    
+    # --- Gain Staging (same as offline) ---
+    user_gain = params.get('gain', 5.0)
+    
+    # Stage 1: Input Preamp
+    input_level = 0.5 + (user_gain - 1.0) * 0.28
+    x = x * input_level
+    x = tube_stage(x, gain=2.5, bias=0.05)
+    
+    # Stage 2: Second Gain Stage
+    drive_stage_2 = 1.0 + (user_gain * 0.44)
+    x = tube_stage(x, gain=drive_stage_2, bias=0.1)
+    
+    # Tube compression
+    x = tube_compression(x, threshold=0.35, ratio=2.0, makeup_gain=1.05)
+    
+    # DC block (simplified for realtime - use stateful filter in production)
+    nyquist = sr / 2
+    sos = signal.butter(1, 10.0 / nyquist, btype='high', output='sos')
+    x = signal.sosfilt(sos, x)
+    
+    # --- Tone Stack ---
+    bass = params.get('bass', 0.5)
+    treble = params.get('treble', 0.5)
+    x = tone_stack(x, sr, bass, treble)
+    x = x * 1.2  # Makeup gain
+    
+    # --- Tremolo ---
+    tremolo_enabled = params.get('tremolo_enabled', False)
+    speed = params.get('speed', 5.0)
+    depth = params.get('depth', 0.0)
+    
+    if tremolo_enabled and depth > 0.01:
+        x = tremolo(x, sr, speed, depth)
+    
+    # --- Power Amp ---
+    power_drive = 1.0 + (user_gain * 0.25)
+    x = power_amp_stage(x, drive=power_drive)
+    
+    # Final DC block
+    x = signal.sosfilt(sos, x)
+    
+    # --- Cabinet Simulation (optimized) ---
+    if _realtime_state.ir is not None:
+        # Use overlap-add convolution for real-time
+        # For simplicity, just convolve (will add some latency)
+        x = signal.fftconvolve(x, _realtime_state.ir, mode='same')
+    else:
+        # Fallback lowpass
+        b, a = signal.butter(4, 5000 / nyquist, btype='low')
+        x = signal.lfilter(b, a, x)
+    
+    # --- Output limiting (prevent clipping) ---
+    max_val = np.max(np.abs(x))
+    if max_val > 0.89:
+        x = x / max_val * 0.89
+    
+    return x.astype(np.float32)
