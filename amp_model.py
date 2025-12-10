@@ -65,6 +65,7 @@ def power_amp_stage(x, drive):
 def tone_stack(x, sr, bass_gain, treble_gain):
     """
     Simulates a simple tone stack using shelving filters.
+    Enhanced for pick attack clarity and 'crunch' detail.
     """
     nyquist = sr / 2
     
@@ -76,8 +77,8 @@ def tone_stack(x, sr, bass_gain, treble_gain):
     sos_low = signal.butter(2, 300 / nyquist, btype='low', output='sos')
     lows = signal.sosfilt(sos_low, x)
     
-    # Highs (Butterworth Highpass)
-    sos_high = signal.butter(2, 2000 / nyquist, btype='high', output='sos')
+    # Highs (Butterworth Highpass) - lowered cutoff to include more upper mids
+    sos_high = signal.butter(2, 1500 / nyquist, btype='high', output='sos')
     highs = signal.sosfilt(sos_high, x)
     
     # Mids (Subtraction)
@@ -91,6 +92,19 @@ def tone_stack(x, sr, bass_gain, treble_gain):
     g_mid = 1.6 
     
     y = (lows * g_bass) + (mids * g_mid) + (highs * g_treble)
+    
+    # Add presence boost (3-5kHz) for pick attack 'crunch'
+    # This is where string scrape and pick texture lives
+    sos_presence = signal.butter(2, [2500 / nyquist, 5500 / nyquist], btype='band', output='sos')
+    presence_band = signal.sosfilt(sos_presence, y)
+    y = y + (presence_band * 0.4)  # Boost presence by 40%
+    
+    # Add bass harmonics for "grit" and "chop" in low end (80-200Hz)
+    # This gives the characteristic "chunky" rhythm tone
+    bass_band = lows * 1.5  # Boost low end signal
+    bass_driven = bass_band / (1.0 + np.abs(bass_band) * 0.7)  # Soft clip bass for grit
+    y = y + (bass_driven * 0.25)  # Mix in gritty bass
+    
     return y
 
 def tremolo(x, sr, speed_hz, depth):
