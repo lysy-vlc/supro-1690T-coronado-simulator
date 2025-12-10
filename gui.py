@@ -22,7 +22,7 @@ class AmpGUI:
         self.params = {
             'gain': tk.DoubleVar(value=5.0),
             'bass': tk.DoubleVar(value=0.5),
-            'treble': tk.DoubleVar(value=0.5),
+            'treble': tk.DoubleVar(value=0.65),
             'speed': tk.DoubleVar(value=5.0),
             'depth': tk.DoubleVar(value=0.0),
             'tremolo_enabled': tk.BooleanVar(value=False),

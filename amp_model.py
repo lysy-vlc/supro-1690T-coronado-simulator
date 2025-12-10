@@ -87,8 +87,8 @@ def tone_stack(x, sr, bass_gain, treble_gain):
     g_bass = 10 ** (bass_db / 20.0)
     g_treble = 10 ** (treble_db / 20.0)
     
-    # Mids presence for clarity and definition
-    g_mid = 1.3 
+    # Mids presence for clarity and definition (vintage presence)
+    g_mid = 1.6 
     
     y = (lows * g_bass) + (mids * g_mid) + (highs * g_treble)
     return y
