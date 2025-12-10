@@ -12,15 +12,11 @@ class AmpGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("Supro 1690T Simulator")
-        self.root.geometry("600x750")
+        self.root.geometry("600x650")
         
         self.input_path = None
         self.output_path = "output.wav"
         self.is_playing = False
-        self.playback_stream = None
-        self.audio_data = None
-        self.fs = 44100
-        self.current_frame = 0
         
         # Parameters
         self.params = {
@@ -29,6 +25,7 @@ class AmpGUI:
             'treble': tk.DoubleVar(value=0.5),
             'speed': tk.DoubleVar(value=5.0),
             'depth': tk.DoubleVar(value=0.0),
+            'tremolo_enabled': tk.BooleanVar(value=False),
             'ir_path': "supro_ir.wav"
         }
         
@@ -64,6 +61,12 @@ class AmpGUI:
         frame_trem = tk.LabelFrame(self.root, text="3. Tremolo", padx=10, pady=10)
         frame_trem.pack(fill="x", padx=15, pady=5)
         
+        # Tremolo ON/OFF switch
+        tremolo_check = tk.Checkbutton(frame_trem, text="Enable Tremolo", 
+                                       variable=self.params['tremolo_enabled'],
+                                       command=self.toggle_tremolo_controls)
+        tremolo_check.pack(anchor="w", pady=5)
+        
         self.add_slider(frame_trem, "Speed (Hz)", self.params['speed'], 1.0, 10.0)
         self.add_slider(frame_trem, "Intensity (Depth)", self.params['depth'], 0.0, 1.0)
         
@@ -88,12 +91,6 @@ class AmpGUI:
         btn_stop = tk.Button(frame_playback, text="⏹ Stop", command=self.stop_audio)
         btn_stop.pack(side="left", expand=True, fill="x", padx=2)
         
-        # Seek Slider
-        self.seek_var = tk.DoubleVar(value=0.0)
-        self.seek_slider = tk.Scale(frame_actions, variable=self.seek_var, from_=0.0, to=100.0, 
-                                    orient=tk.HORIZONTAL, label="Seek (%)", command=self.on_seek)
-        self.seek_slider.pack(fill="x", pady=5)
-        
         # Status Bar
         self.lbl_status = tk.Label(self.root, text="Ready", bd=1, relief=tk.SUNKEN, anchor=tk.W)
         self.lbl_status.pack(side=tk.BOTTOM, fill="x")
@@ -105,6 +102,11 @@ class AmpGUI:
         lbl.pack(side="left")
         scale = tk.Scale(frame, variable=variable, from_=min_val, to=max_val, orient=tk.HORIZONTAL, resolution=0.1)
         scale.pack(side="right", expand=True, fill="x")
+
+    def toggle_tremolo_controls(self):
+        # This function can be used to enable/disable sliders when tremolo is off
+        # For now, the checkbox alone is sufficient
+        pass
 
     def load_file(self):
         path = filedialog.askopenfilename(filetypes=[("Audio Files", "*.wav *.mp3 *.flac *.ogg")])
@@ -122,8 +124,7 @@ class AmpGUI:
         self.root.update()
         
         # Gather params
-        p = {k: v.get() for k, v in self.params.items() if k != 'ir_path'}
-        p['ir_path'] = self.params['ir_path']
+        p = {k: v.get() if hasattr(v, 'get') else v for k, v in self.params.items()}
         
         # Run in a separate thread to keep GUI responsive
         threading.Thread(target=self._process_thread, args=(p,), daemon=True).start()
@@ -138,82 +139,35 @@ class AmpGUI:
             self.root.after(0, lambda: messagebox.showerror("Error", str(e)))
 
     def on_seek(self, value):
-        # If playing, we might want to restart from new position
-        # For simplicity, we just update the start position for the next Play click
-        # or if playing, we stop and restart.
-        if self.is_playing and self.audio_data is not None:
-            self.stop_audio()
-            # Calculate new frame
-            percent = float(value)
-            total_frames = len(self.audio_data)
-            self.current_frame = int((percent / 100.0) * total_frames)
-            self.start_playback_stream()
+        # Seeking is disabled during playback to avoid issues
+        pass
 
-    def start_playback_stream(self):
-        if self.audio_data is None:
-            return
-
-        self.is_playing = True
-        
-        def callback(outdata, frames, time, status):
-            if status:
-                print(status)
-            
-            chunk_size = len(outdata)
-            end_frame = self.current_frame + chunk_size
-            
-            if self.current_frame >= len(self.audio_data):
-                raise sd.CallbackStop()
-                
-            chunk = self.audio_data[self.current_frame:end_frame]
-            
-            # If chunk is smaller than buffer (end of file), pad with zeros
-            if len(chunk) < chunk_size:
-                outdata[:len(chunk)] = chunk
-                outdata[len(chunk):] = 0
-                raise sd.CallbackStop()
-            else:
-                outdata[:] = chunk
-                
-            self.current_frame += chunk_size
-            
-            # Update slider (thread safe call)
-            progress = (self.current_frame / len(self.audio_data)) * 100.0
-            self.root.after(0, lambda: self.seek_var.set(progress))
-
-        self.playback_stream = sd.OutputStream(
-            samplerate=self.fs, 
-            channels=self.audio_data.shape[1] if len(self.audio_data.shape) > 1 else 1,
-            callback=callback
-        )
-        self.playback_stream.start()
+    def play_audio_file(self, path):
+        """Simple blocking playback without streaming callback"""
+        try:
+            data, fs = sf.read(path)
+            sd.play(data, fs, blocksize=4096)
+            self.is_playing = True
+            # Don't wait here - let it play in background
+        except Exception as e:
+            print(f"Playback error: {e}")
+            self.is_playing = False
 
     def play_original(self):
         if self.input_path:
             self.stop_audio()
-            data, fs = sf.read(self.input_path, always_2d=True)
-            self.audio_data = data
-            self.fs = fs
-            self.current_frame = 0
-            self.start_playback_stream()
+            self.play_audio_file(self.input_path)
 
     def play_processed(self):
         if os.path.exists(self.output_path):
             self.stop_audio()
-            data, fs = sf.read(self.output_path, always_2d=True)
-            self.audio_data = data
-            self.fs = fs
-            self.current_frame = 0
-            self.start_playback_stream()
+            self.play_audio_file(self.output_path)
         else:
             messagebox.showinfo("Info", "Process audio first.")
 
     def stop_audio(self):
+        sd.stop()
         self.is_playing = False
-        if self.playback_stream:
-            self.playback_stream.stop()
-            self.playback_stream.close()
-            self.playback_stream = None
 
 if __name__ == "__main__":
     root = tk.Tk()
